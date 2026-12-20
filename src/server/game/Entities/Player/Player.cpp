@@ -6148,7 +6148,22 @@ bool Player::ResetTalents(bool no_cost)
         }
     }
 
-    RemovePet(nullptr, PET_SAVE_NOT_IN_SLOT, true);
+    // the pet only goes when there are talents to take back: the reset run at each login below level 15 has none,
+    // and sent away for good the pet the player had out when logging out
+    bool hasTalents = false;
+    for (uint8 group = 0; group < MAX_SPECIALIZATIONS && !hasTalents; ++group)
+    {
+        for (auto const& talent : *GetTalentMap(group))
+            if (talent.second != PLAYERSPELL_REMOVED)
+                hasTalents = true;
+
+        for (auto const& talent : *GetPvPTalentMap(group))
+            if (talent.second != PLAYERSPELL_REMOVED)
+                hasTalents = true;
+    }
+
+    if (hasTalents)
+        RemovePet(nullptr, PET_SAVE_NOT_IN_SLOT, true);
 
     for (TalentEntry const* talentInfo : sTalentStore)
         if (talentInfo->ClassID == getClass() && talentInfo->SpellID)
@@ -12602,6 +12617,7 @@ void Player::SendInitWorldStates(uint32 zoneid, uint32 areaid)
 
     if (getLevel() >= MAX_LEVEL)
     {
+        auto worldQuestLock = sQuestDataStore->LockWorldQuests();
         if (WorldQuestMap const* worldQuestInfo = sQuestDataStore->GetWorldQuestMap())
         {
             for (WorldQuestMap::const_iterator itr = worldQuestInfo->begin(); itr != worldQuestInfo->end(); ++itr)
@@ -12609,7 +12625,7 @@ void Player::SendInitWorldStates(uint32 zoneid, uint32 areaid)
                 for (std::map<uint32 /*QuestID*/, WorldQuest>::const_iterator iter = itr->second.begin(); iter != itr->second.end(); ++iter)
                 {
                     WorldQuest const* worldQuest = &iter->second;
-                    if (!worldQuest || WorldQuestCompleted(worldQuest->QuestID))
+                    if (!worldQuest->quest || !worldQuest->worldQuest || WorldQuestCompleted(worldQuest->QuestID))
                         continue;
 
                     if (!worldQuest->quest || !worldQuest->quest->IsEmissary() || (FindQuestSlot(iter->first) < MAX_QUEST_LOG_SIZE))
@@ -19745,7 +19761,7 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
     {
         // TC_LOG_DEBUG("worldquest", "RewardQuest IsWorld quest_id %u", quest_id);
 
-        if (WorldQuest const* wq = sQuestDataStore->GetWorldQuest(quest))
+        if (auto wq = sQuestDataStore->GetWorldQuest(quest))
         {
             moneyRew = wq->Gold;
             if (uint32 currencyId = wq->CurrencyID)
@@ -19782,8 +19798,8 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
                     ItemPosCountVec dest;
                     if (CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, wq->Recipe->ItemID, wq->Recipe->ItemCount) == EQUIP_ERR_OK)
                     {
-                        auto bonusTree = GetWorldQuestBonusTreeMod(wq);
-                        uint32 needLevel = GetWorldQuestRewardItemLevel(wq);
+                        auto bonusTree = GetWorldQuestBonusTreeMod(&*wq);
+                        uint32 needLevel = GetWorldQuestRewardItemLevel(&*wq);
 
                         rewardItem = StoreNewItem(dest, wq->Recipe->ItemID, true, Item::GenerateItemRandomPropertyId(wq->Recipe->ItemID, GetLootSpecID()), GuidSet(), sObjectMgr->GetItemBonusTree(wq->Recipe->ItemID, std::get<0>(bonusTree), getLevel(), 0, 0, needLevel), std::get<0>(bonusTree));
                         // triggers some lua events
@@ -19813,8 +19829,8 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
                 {
                     if (ItemTemplate const* pProto = sObjectMgr->GetItemTemplate(ItemID))
                     {
-                        auto bonusTree = GetWorldQuestBonusTreeMod(wq);
-                        uint32 needLevel = GetWorldQuestRewardItemLevel(wq);
+                        auto bonusTree = GetWorldQuestBonusTreeMod(&*wq);
+                        uint32 needLevel = GetWorldQuestRewardItemLevel(&*wq);
 
                         rewardItem = StoreNewItem(dest, ItemID, true, Item::GenerateItemRandomPropertyId(ItemID, GetLootSpecID()), GuidSet(), sObjectMgr->GetItemBonusTree(ItemID, std::get<0>(bonusTree), getLevel(), 0, 0, needLevel), std::get<0>(bonusTree));
                         // triggers some lua events
@@ -19841,7 +19857,7 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
 
     if (quest->IsEmissary())
     {
-        if (WorldQuest const* wq = sQuestDataStore->GetWorldQuest(quest))
+        if (auto wq = sQuestDataStore->GetWorldQuest(quest))
         {
             WorldQuestInfo& wqi = m_worldquests[quest_id];
             wqi.QuestID = quest_id;
@@ -31109,8 +31125,9 @@ void Player::LearnDefaultSkills()
         LearnDefaultSkill(rcInfo);
     }
 
-    // is this really needed?
-    if (getRace() == RACE_WORGEN && GetMapId() != 654)
+    // The worgen racials are not stored: they are handed out here at every login. Inside Gilneas (654) only once
+    // 14222 "Last Stand" is rewarded, else a worgen who comes back and relogs there loses Two Forms and Darkflight.
+    if (getRace() == RACE_WORGEN && (GetMapId() != 654 || GetQuestRewardStatus(14222)))
     {
         learnSpell(68975, true);
         learnSpell(68976, true);
@@ -32441,9 +32458,19 @@ void Player::UpdateAreaQuestTasks(uint32 newAreaId, uint32 oldAreaId)
     if (!sWorld->getBoolConfig(CONFIG_WORLD_QUEST))
         return;
 
-    if (std::set<Quest const*> const* qInfo = sQuestDataStore->GetWorldQuestTask(newAreaId))
+    // copies: the area tasks may change in another thread while the quests are handed out
+    std::set<Quest const*> newAreaTasks, oldAreaTasks;
     {
-        for (Quest const* quest : *qInfo)
+        auto worldQuestLock = sQuestDataStore->LockWorldQuests();
+        if (std::set<Quest const*> const* qInfo = sQuestDataStore->GetWorldQuestTask(newAreaId))
+            newAreaTasks = *qInfo;
+        if (std::set<Quest const*> const* qInfo = sQuestDataStore->GetWorldQuestTask(oldAreaId))
+            oldAreaTasks = *qInfo;
+    }
+
+    if (!newAreaTasks.empty())
+    {
+        for (Quest const* quest : newAreaTasks)
         {
             // TC_LOG_DEBUG("worldquest", "UpdateAreaQuestTasks GetQuestId %u", quest->GetQuestId());
 
@@ -32453,7 +32480,7 @@ void Player::UpdateAreaQuestTasks(uint32 newAreaId, uint32 oldAreaId)
                 continue;
             }
 
-            WorldQuest const* wq = sQuestDataStore->GetWorldQuest(quest);
+            auto wq = sQuestDataStore->GetWorldQuest(quest);
             if (!wq || wq->ResetTime <= GameTime::GetGameTime() || WorldQuestCompleted(quest->GetQuestId())) // World quest activated only if World Quest active
                 continue;
 
@@ -32526,9 +32553,9 @@ void Player::UpdateAreaQuestTasks(uint32 newAreaId, uint32 oldAreaId)
         }
     }
 
-    if (std::set<Quest const*> const* qInfo = sQuestDataStore->GetWorldQuestTask(oldAreaId))
+    if (!oldAreaTasks.empty())
     {
-        for (Quest const* quest : *qInfo)
+        for (Quest const* quest : oldAreaTasks)
         {
             bool questRemove = true;
 

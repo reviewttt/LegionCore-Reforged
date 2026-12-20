@@ -16,6 +16,8 @@
  * Scriptnames of files in this file should be prefixed with "spell_mage_".
  */
 
+#include "AreaTrigger.h"
+#include "AreaTriggerAI.h"
 #include "ScriptMgr.h"
 #include "SpellScript.h"
 #include "SpellAuraEffects.h"
@@ -124,6 +126,7 @@ enum MageSpells
     SPELL_MAGE_RING_OF_FROST_FREEZE              = 82691,
     SPELL_MAGE_RING_OF_FROST_IMMUNE              = 91264,
     SPELL_MAGE_RING_OF_FROST                     = 113724,
+    NPC_MAGE_RING_OF_FROST                       = 44199,
     SPELL_MAGE_FIRE_MAGE_PASSIVE                 = 137019,
     SPELL_MAGE_FIRE_ON                           = 205029,
     SPELL_MAGE_FIRESTARTER                       = 205026,
@@ -883,6 +886,32 @@ class spell_mage_icicle : public AuraScript
     void Register() override
     {
         OnEffectPeriodic += AuraEffectPeriodicFn(spell_mage_icicle::OnTick, EFFECT_0, SPELL_AURA_PERIODIC_DUMMY);
+    }
+};
+
+// 136511 - Ring of Frost: the aura sits on the mage, the freeze is cast from the ring the mage summoned.
+class spell_mage_ring_of_frost : public AuraScript
+{
+    PrepareAuraScript(spell_mage_ring_of_frost);
+
+    void OnTick(AuraEffect const* aurEff)
+    {
+        PreventDefaultAction();
+
+        Unit* caster = GetCaster();
+        if (!caster)
+            return;
+
+        std::list<Creature*> rings;
+        caster->GetCreatureListWithEntryInGrid(rings, NPC_MAGE_RING_OF_FROST, 100.0f);
+        for (Creature* ring : rings)
+            if (ring->IsAlive() && ring->ToTempSummon() && ring->ToTempSummon()->GetSummonerGUID() == caster->GetGUID())
+                caster->CastSpell(ring->GetPositionX(), ring->GetPositionY(), ring->GetPositionZ(), SPELL_MAGE_RING_OF_FROST_FREEZE, true, nullptr, aurEff);
+    }
+
+    void Register() override
+    {
+        OnEffectPeriodic += AuraEffectPeriodicFn(spell_mage_ring_of_frost::OnTick, EFFECT_0, SPELL_AURA_PERIODIC_TRIGGER_SPELL);
     }
 };
 
@@ -2198,6 +2227,102 @@ public:
 	}
 };*/
 
+// 84714 - Frozen Orb
+// The orb follows the ground and stops at the first wall or ledge in its way: a straight line drawn without the terrain
+// went through walls and on into the air off a platform
+class at_mage_frozen_orb : public AreaTriggerScript
+{
+public:
+    at_mage_frozen_orb() : AreaTriggerScript("at_mage_frozen_orb") { }
+
+    struct at_mage_frozen_orbAI : AreaTriggerAI
+    {
+        at_mage_frozen_orbAI(AreaTrigger* areatrigger) : AreaTriggerAI(areatrigger) { }
+
+        bool CalculateSpline(Position const* /*pos*/, Position& startPos, Position& endPos, std::vector<Position>& path) override
+        {
+            static constexpr float STEP = 1.0f;                 // yards between two looks at the ground
+            static constexpr float MAX_STEP_HEIGHT = 1.5f;      // a higher rise is a wall, a deeper fall a ledge
+            static constexpr uint32 STEPS_PER_WAYPOINT = 4;
+
+            Map* map = at->GetMap();
+            std::set<uint32> const& phases = at->GetPhases();
+            float const range = at->GetAreaTriggerInfo().Distance;
+            float const angle = at->GetOrientation() + at->GetAreaTriggerInfo().AngleToCaster;
+
+            startPos.Relocate(at->GetPositionX(), at->GetPositionY(), at->GetPositionZ(), at->GetOrientation());
+
+            float curX = startPos.GetPositionX();
+            float curY = startPos.GetPositionY();
+            float curGround = map->GetHeight(phases, curX, curY, startPos.GetPositionZ() + MAX_STEP_HEIGHT);
+            if (curGround <= INVALID_HEIGHT)
+                curGround = startPos.GetPositionZ();
+
+            // the orb keeps the height it was cast at above the ground
+            float const heightAboveGround = startPos.GetPositionZ() - curGround;
+
+            uint32 steps = 0;
+            bool blocked = false;
+            for (float dist = STEP; dist <= range; dist += STEP)
+            {
+                float const nextX = startPos.GetPositionX() + dist * std::cos(angle);
+                float const nextY = startPos.GetPositionY() + dist * std::sin(angle);
+                // the model search starts 2 yards above the given height: it must reach a step below the current ground,
+                // or the floor of a building or a platform is never found and the orb stops at once
+                float const nextGround = map->GetHeight(phases, nextX, nextY, curGround + MAX_STEP_HEIGHT, true, 2.0f + MAX_STEP_HEIGHT * 2.0f);
+
+                if (nextGround <= INVALID_HEIGHT || std::fabs(nextGround - curGround) > MAX_STEP_HEIGHT
+                    || !map->isInLineOfSight(curX, curY, curGround + MAX_STEP_HEIGHT, nextX, nextY, nextGround + MAX_STEP_HEIGHT, phases, VMAP::ModelIgnoreFlags::Nothing))
+                {
+                    blocked = true;
+                    break;
+                }
+
+                curX = nextX;
+                curY = nextY;
+                curGround = nextGround;
+
+                if (++steps % STEPS_PER_WAYPOINT == 0)
+                    path.emplace_back(curX, curY, curGround + heightAboveGround);
+            }
+
+            // stopped at once: half a step on, a path of no length would give the orb no movement at all
+            if (!steps)
+            {
+                curX = startPos.GetPositionX() + STEP * 0.5f * std::cos(angle);
+                curY = startPos.GetPositionY() + STEP * 0.5f * std::sin(angle);
+            }
+            else if (steps % STEPS_PER_WAYPOINT == 0)
+                path.pop_back();                                // the end point already closes the path
+
+            // an obstacle ends the movement, not the spell: the orb stays there until its duration runs out
+            if (blocked)
+                at->SetDespawnAtDestination(false);
+
+            endPos.Relocate(curX, curY, curGround + heightAboveGround);
+            return true;
+        }
+
+        // slowed on its first enemy: the client keeps the old path when the new one outlasts the orb, so it ends with the orb
+        void ModifyMoveSpeed(float& speed) override
+        {
+            std::vector<G3D::Vector3> const points = at->GetSplineInfo().VerticesPoints;
+            float length = 0.0f;
+            for (size_t i = 1; i < points.size(); ++i)
+                length += (points[i] - points[i - 1]).length();
+
+            int32 const remaining = at->GetDuration();
+            if (remaining > 0 && speed > 0.0f && length / speed * IN_MILLISECONDS > remaining)
+                speed = length * IN_MILLISECONDS / remaining;
+        }
+    };
+
+    AreaTriggerAI* GetAI(AreaTrigger* areatrigger) const override
+    {
+        return new at_mage_frozen_orbAI(areatrigger);
+    }
+};
+
 void AddSC_mage_spell_scripts()
 {
     new spell_mage_mirror_image_summon();
@@ -2237,10 +2362,12 @@ void AddSC_mage_spell_scripts()
     RegisterAuraScript(spell_mage_arcane_familiar);
     RegisterAuraScript(spell_mage_mastery_icicles); 
     RegisterAuraScript(spell_mage_icicle);
+    RegisterAuraScript(spell_mage_ring_of_frost);
     RegisterAuraScript(spell_mage_time_and_space);
     RegisterAuraScript(spell_mage_immolation);
     RegisterAuraScript(spell_mage_highblades_will);
     RegisterSpellScript(spell_mage_phoenixs_flames);
     RegisterAuraScript(spell_mage_hot_streak);
 	//new areatrigger_at_mage_frozen_orb();
+    new at_mage_frozen_orb();
 }

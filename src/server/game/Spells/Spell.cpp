@@ -3586,6 +3586,10 @@ void Spell::preparePetCast(SpellCastTargets const* targets, Unit* target, Unit* 
     m_castItemGUID.Clear();
     InitExplicitTargets(*targets);
 
+    // as in prepare: without a visual, the first spell the player gives his pet goes off unseen
+    if (!m_SpellVisual)
+        m_SpellVisual = m_spellInfo->GetSpellXSpellVisualId(m_caster, m_targets.GetUnitTarget() ? m_targets.GetUnitTarget() : m_caster);
+
     // Fill aura scaling information
     if (m_caster->IsControlledByPlayer() && !m_spellInfo->IsPassive() && m_spellInfo->SpellLevel && !m_spellInfo->IsChanneled() && !(_triggeredCastFlags & TRIGGERED_IGNORE_AURA_SCALING))
     {
@@ -8341,7 +8345,10 @@ SpellCastResult Spell::CheckRange(bool strict)
                 return SPELL_FAILED_OUT_OF_RANGE;
 
             // only walls count: the object's own model (a statue, a chest) and the small decor around it would hide it from the player
-            if (!canHitTargetInLOS && !DisableMgr::IsDisabledFor(DISABLE_TYPE_SPELL, m_spellInfo->Id, nullptr, SPELL_DISABLE_LOS))
+            // right next to the object (a page on the ground by a house wall) the ray to the point above it can clip
+            // the nearby building: Gilneas 24495 Old Journal Pages gave "Target not in line of sight" at the player's feet
+            if (!canHitTargetInLOS && !DisableMgr::IsDisabledFor(DISABLE_TYPE_SPELL, m_spellInfo->Id, nullptr, SPELL_DISABLE_LOS)
+                && !m_caster->IsWithinDist2d(goTarget, 5.0f))
             {
                 float x, y, z, ox, oy, oz;
                 m_caster->GetLineOfSightPoint({ goTarget->GetPositionX(), goTarget->GetPositionY(), goTarget->GetPositionZ() + goTarget->GetLineOfSightHeight() }, x, y, z);

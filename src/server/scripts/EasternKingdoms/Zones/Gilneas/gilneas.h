@@ -1,19 +1,15 @@
-/*
- * Copyright (C) 2011-2013 Project SkyFire <http://www.projectskyfire.org/>
- *
- * This program is free software; you can redistribute it and/or modify it
- * under the terms of the GNU General Public License as published by the
- * Free Software Foundation; either version 3 of the License, or (at your
- * option) any later version.
- *
- * This program is distributed in the hope that it will be useful, but WITHOUT
- * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
- * FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
- * more details.
- *
- * You should have received a copy of the GNU General Public License along
- * with this program. If not, see <http://www.gnu.org/licenses/>.
- */
+// Portions Copyright (C) 2026 DjusikW <https://github.com/DjusikW>
+////////////////////////////////////////////
+///                                      ///
+///         LEGIONCORE REFORGED          ///
+///    Copyright 2026 Titans-Project     ///
+///         All Rights Reserved.         ///
+///                                      ///
+///        Based on SkyFire code         ///
+/// Copyright 2011-2013 Project SkyFire  ///
+///   <http://www.projectskyfire.org/>   ///
+///                                      ///
+////////////////////////////////////////////
 
 #ifndef DEF_GILNEAS_H
 #define DEF_GILNEAS_H
@@ -181,6 +177,7 @@ Waypoint N_WAYPOINT_LOC[1]=
 #define AI_MIN_HP                                     85
 #define Event_Time                                    118500
 #define WORGEN_EVENT_SPAWNTIME                        20000 // Default Despawn Timer
+#define MAX_ALIVE_ROOF_WORGEN                         4     // By the Skin of His Teeth: no new wave above this
 #define NW_ROOF_SPAWN_LOC_1                           -1618.86f, 1505.68f, 70.24f, 3.91f
 #define NW_ROOF_SPAWN_LOC_2                           -1611.40f, 1498.49f, 69.82f, 3.79f
 #define SW_ROOF_SPAWN_LOC_1                           -1732.81f, 1526.34f, 55.39f, 0.01f
